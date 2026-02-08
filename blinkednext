@@ -4,6 +4,8 @@ local PathfindingService = game:GetService("PathfindingService")
 local RunService = game:GetService("RunService")
 local CoreGui = game:GetService("CoreGui")
 local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
 
 -- PLAYER
 local player = Players.LocalPlayer
@@ -19,14 +21,15 @@ local LastSafezoneUpdate = 0
 local Farm = {
     Enabled = false,
     Status = "Idle",
-    LockedTarget = nil,      
+    LockedTarget = nil,
+    LastLockedTarget = nil, -- To detect target changes
     Waypoints = {},
     CurrentWaypointIndex = 2,
     LastPosition = Vector3.zero,
     StuckTimer = 0,
     IsPathfinding = false,
     CurrentMode = "Closest",
-    Blacklist = {} -- Stores stuck targets
+    Blacklist = {} -- Stores stuck/collected targets
 }
 
 -- ZONE STATE
@@ -38,18 +41,85 @@ local Zone = {
 
 -- SETTINGS
 local Settings = {
-    WalkSpeed = 16,
-    PathColor = Color3.fromRGB(0, 255, 255), -- Cyan
-    SafetyRadius = 40,
-    ResumeRadius = 60,
+    WalkSpeed = 21,
+    PathColor = Color3.fromRGB(0, 255, 255),
+    SafetyRadius = 25,
+    ResumeRadius = 45,
     CollectDistance = 2,    
     DirectMoveDistance = 15,
-    StuckThreshold = 3 -- Seconds before giving up
+    StuckThreshold = 3,
+    
+    -- New Color Settings
+    ColorMode = "Static", -- Static, Rainbow, StrobeBW, Custom
+    CustomColors = {}, -- List of Color3s
+    ColorSpeed = 1,
+    ColorFade = true, -- Smooth transition
+    ColorIndex = 1 -- Internal tracker
 }
+
+-- FILE SYSTEM (AUTO-SAVE)
+local FileName = "CandyZone_V16_Settings.json"
+
+local function SaveSettings()
+    if not writefile then return end -- Executor check
+    
+    -- Serialize Data (Color3 -> Table)
+    local data = {
+        WalkSpeed = Settings.WalkSpeed,
+        SafetyRadius = Settings.SafetyRadius,
+        ColorMode = Settings.ColorMode,
+        ColorSpeed = Settings.ColorSpeed,
+        ColorFade = Settings.ColorFade,
+        -- Save Static Color
+        PathColor = {r = Settings.PathColor.R, g = Settings.PathColor.G, b = Settings.PathColor.B},
+        -- Save Custom Colors
+        CustomColors = {}
+    }
+    
+    for _, col in ipairs(Settings.CustomColors) do
+        table.insert(data.CustomColors, {r = col.R, g = col.G, b = col.B})
+    end
+    
+    pcall(function()
+        writefile(FileName, HttpService:JSONEncode(data))
+    end)
+end
+
+local function LoadSettings()
+    if not readfile or not isfile or not isfile(FileName) then return end
+    
+    local success, result = pcall(function()
+        return HttpService:JSONDecode(readfile(FileName))
+    end)
+    
+    if success and result then
+        if result.WalkSpeed then Settings.WalkSpeed = result.WalkSpeed end
+        if result.SafetyRadius then 
+            Settings.SafetyRadius = result.SafetyRadius 
+            Settings.ResumeRadius = result.SafetyRadius + 20
+        end
+        if result.ColorMode then Settings.ColorMode = result.ColorMode end
+        if result.ColorSpeed then Settings.ColorSpeed = result.ColorSpeed end
+        if result.ColorFade ~= nil then Settings.ColorFade = result.ColorFade end
+        
+        -- Deserialize Static Color
+        if result.PathColor then
+            Settings.PathColor = Color3.new(result.PathColor.r, result.PathColor.g, result.PathColor.b)
+        end
+        
+        -- Deserialize Custom Colors
+        if result.CustomColors then
+            Settings.CustomColors = {}
+            for _, c in ipairs(result.CustomColors) do
+                table.insert(Settings.CustomColors, Color3.new(c.r, c.g, c.b))
+            end
+        end
+    end
+end
 
 -- VISUALS
 local visualFolder = Instance.new("Folder")
-visualFolder.Name = "FarmVisuals_V15"
+visualFolder.Name = "FarmVisuals_V16"
 visualFolder.Parent = Workspace
 
 local zoneVisualFolder = Instance.new("Folder")
@@ -60,9 +130,10 @@ zoneVisualFolder.Parent = Workspace
 -- 1. GUI SYSTEM (V8 STYLE)
 --------------------------------------------------------------------------------
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "UltimateFarmGUI_V15"
+ScreenGui.Name = "UltimateFarmGUI_V16"
 ScreenGui.Parent = CoreGui
 ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 
 -- === MAIN WINDOW ===
 local MainFrame = Instance.new("Frame")
@@ -78,7 +149,7 @@ Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 8)
 
 -- Title
 local Title = Instance.new("TextLabel")
-Title.Text = "CANDY ZONE V15"
+Title.Text = "CANDY ZONE V16"
 Title.Size = UDim2.new(1, 0, 0, 30)
 Title.BackgroundTransparency = 1
 Title.TextColor3 = Color3.new(1,1,1)
@@ -97,6 +168,7 @@ CloseBtn.Font = Enum.Font.GothamBold
 CloseBtn.TextSize = 14
 CloseBtn.Parent = MainFrame
 CloseBtn.MouseButton1Click:Connect(function() 
+    SaveSettings()
     ScreenGui:Destroy() 
     visualFolder:Destroy()
     zoneVisualFolder:Destroy()
@@ -168,19 +240,19 @@ local SpeedBox = Instance.new("TextBox")
 SpeedBox.Size = UDim2.new(0.9, 0, 0, 30)
 SpeedBox.Position = UDim2.new(0.05, 0, 0.12, 0)
 SpeedBox.BackgroundColor3 = Color3.fromRGB(50, 50, 55)
-SpeedBox.Text = "Speed: 16"
+SpeedBox.Text = "Speed: " .. Settings.WalkSpeed
 SpeedBox.TextColor3 = Color3.new(1,1,1)
 SpeedBox.Font = Enum.Font.Gotham
 Instance.new("UICorner", SpeedBox).CornerRadius = UDim.new(0, 6)
 SpeedBox.Parent = SettingsFrame
 
--- Color Button
+-- Color Button (Modified to open picker)
 local ColorBtn = Instance.new("TextButton")
 ColorBtn.Size = UDim2.new(0.9, 0, 0, 30)
 ColorBtn.Position = UDim2.new(0.05, 0, 0.22, 0)
 ColorBtn.BackgroundColor3 = Settings.PathColor
-ColorBtn.Text = "Path Color"
-ColorBtn.TextColor3 = Color3.new(0,0,0)
+ColorBtn.Text = "Color Picker >"
+ColorBtn.TextColor3 = Color3.new(0,0,0) -- Keep text black for contrast
 ColorBtn.Font = Enum.Font.Gotham
 Instance.new("UICorner", ColorBtn).CornerRadius = UDim.new(0, 6)
 ColorBtn.Parent = SettingsFrame
@@ -190,7 +262,7 @@ local SafetyBox = Instance.new("TextBox")
 SafetyBox.Size = UDim2.new(0.9, 0, 0, 30)
 SafetyBox.Position = UDim2.new(0.05, 0, 0.32, 0)
 SafetyBox.BackgroundColor3 = Color3.fromRGB(50, 40, 40)
-SafetyBox.Text = "Safe Dist: 40"
+SafetyBox.Text = "Safe Dist: " .. Settings.SafetyRadius
 SafetyBox.TextColor3 = Color3.new(1,1,1)
 SafetyBox.Font = Enum.Font.Gotham
 Instance.new("UICorner", SafetyBox).CornerRadius = UDim.new(0, 6)
@@ -248,8 +320,347 @@ ResetZoneBtn.Font = Enum.Font.Gotham
 Instance.new("UICorner", ResetZoneBtn).CornerRadius = UDim.new(0, 6)
 ResetZoneBtn.Parent = SettingsFrame
 
+-- === NEW COLOR PICKER WINDOW ===
+local ColorFrame = Instance.new("Frame")
+ColorFrame.Name = "ColorPickerFrame"
+ColorFrame.Size = UDim2.new(0, 200, 0, 240)
+ColorFrame.Position = UDim2.new(1.05, 0, 0, 0)
+ColorFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+ColorFrame.Visible = false
+ColorFrame.Parent = SettingsFrame 
+Instance.new("UICorner", ColorFrame).CornerRadius = UDim.new(0, 8)
+
+local ColorTitle = Title:Clone()
+ColorTitle.Text = "PICK COLOR"
+ColorTitle.Parent = ColorFrame
+
+-- Color Wheel
+local Wheel = Instance.new("ImageButton")
+Wheel.Name = "Wheel"
+Wheel.Size = UDim2.new(0, 120, 0, 120)
+Wheel.Position = UDim2.new(0.05, 0, 0.15, 0)
+Wheel.BackgroundTransparency = 1
+Wheel.Image = "rbxassetid://6020299385" 
+Wheel.ZIndex = 2
+Wheel.Parent = ColorFrame
+
+local WheelScope = Instance.new("Frame")
+WheelScope.Name = "Scope"
+WheelScope.Size = UDim2.new(0, 10, 0, 10)
+WheelScope.AnchorPoint = Vector2.new(0.5, 0.5)
+WheelScope.Position = UDim2.new(0.5, 0, 0.5, 0)
+WheelScope.BackgroundColor3 = Color3.new(1,1,1)
+WheelScope.BorderColor3 = Color3.new(0,0,0)
+WheelScope.BorderSizePixel = 1
+WheelScope.ZIndex = 3
+Instance.new("UICorner", WheelScope).CornerRadius = UDim.new(1,0)
+WheelScope.Parent = Wheel
+
+-- Value Slider (Darkness)
+local ValueSlider = Instance.new("Frame")
+ValueSlider.Name = "ValueSlider"
+ValueSlider.Size = UDim2.new(0, 30, 0, 120)
+ValueSlider.Position = UDim2.new(0.75, 0, 0.15, 0)
+ValueSlider.BackgroundColor3 = Color3.new(1,1,1)
+ValueSlider.BorderSizePixel = 0
+ValueSlider.ZIndex = 2
+Instance.new("UICorner", ValueSlider).CornerRadius = UDim.new(0, 4)
+ValueSlider.Parent = ColorFrame
+
+local ValueGradient = Instance.new("UIGradient")
+ValueGradient.Rotation = 90
+ValueGradient.Color = ColorSequence.new{
+    ColorSequenceKeypoint.new(0, Color3.new(1,1,1)), 
+    ColorSequenceKeypoint.new(1, Color3.new(0,0,0))
+}
+ValueGradient.Parent = ValueSlider
+
+local ValueBar = Instance.new("Frame")
+ValueBar.Name = "Bar"
+ValueBar.Size = UDim2.new(1.2, 0, 0, 4)
+ValueBar.AnchorPoint = Vector2.new(0.5, 0)
+ValueBar.Position = UDim2.new(0.5, 0, 0, 0)
+ValueBar.BackgroundColor3 = Color3.new(0.5, 0.5, 0.5)
+ValueBar.BorderSizePixel = 1
+ValueBar.BorderColor3 = Color3.new(0,0,0)
+ValueBar.ZIndex = 3
+ValueBar.Parent = ValueSlider
+
+-- Current Color Preview
+ColorTitle.TextColor3 = Settings.PathColor
+
+-- Effects Menu Button
+local EffectsMenuBtn = Instance.new("TextButton")
+EffectsMenuBtn.Size = UDim2.new(0.9, 0, 0, 30)
+EffectsMenuBtn.Position = UDim2.new(0.05, 0, 0.75, 0)
+EffectsMenuBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 45)
+EffectsMenuBtn.Text = "Changing Colors >"
+EffectsMenuBtn.TextColor3 = Color3.new(1,1,1)
+EffectsMenuBtn.Font = Enum.Font.Gotham
+Instance.new("UICorner", EffectsMenuBtn).CornerRadius = UDim.new(0, 6)
+EffectsMenuBtn.Parent = ColorFrame
+
+-- === EFFECTS / CUSTOM COLOR WINDOW ===
+local EffectsFrame = Instance.new("Frame")
+EffectsFrame.Name = "EffectsFrame"
+EffectsFrame.Size = UDim2.new(0, 200, 0, 280)
+EffectsFrame.Position = UDim2.new(1.05, 0, 0, 0)
+EffectsFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+EffectsFrame.Visible = false
+EffectsFrame.Parent = ColorFrame -- Moves with Color Picker
+Instance.new("UICorner", EffectsFrame).CornerRadius = UDim.new(0, 8)
+
+local EffectsTitle = Title:Clone()
+EffectsTitle.Text = "CHANGING COLORS"
+EffectsTitle.Parent = EffectsFrame
+
+-- Strobe Rainbow Button
+local RainbowBtn = Instance.new("TextButton")
+RainbowBtn.Size = UDim2.new(0.9, 0, 0, 25)
+RainbowBtn.Position = UDim2.new(0.05, 0, 0.12, 0)
+RainbowBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
+RainbowBtn.Text = "Rainbow Mode"
+RainbowBtn.TextColor3 = Color3.new(1,1,1)
+RainbowBtn.Font = Enum.Font.Gotham
+Instance.new("UICorner", RainbowBtn).CornerRadius = UDim.new(0, 6)
+RainbowBtn.Parent = EffectsFrame
+
+-- Strobe B/W Button
+local StrobeBWBtn = Instance.new("TextButton")
+StrobeBWBtn.Size = UDim2.new(0.9, 0, 0, 25)
+StrobeBWBtn.Position = UDim2.new(0.05, 0, 0.23, 0)
+StrobeBWBtn.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+StrobeBWBtn.Text = "Strobe Black/White"
+StrobeBWBtn.TextColor3 = Color3.new(1,1,1)
+StrobeBWBtn.Font = Enum.Font.Gotham
+Instance.new("UICorner", StrobeBWBtn).CornerRadius = UDim.new(0, 6)
+StrobeBWBtn.Parent = EffectsFrame
+
+-- Custom Divider
+local Divider = Instance.new("TextLabel")
+Divider.Text = "--- CUSTOM CYCLE ---"
+Divider.Size = UDim2.new(1, 0, 0, 20)
+Divider.Position = UDim2.new(0, 0, 0.34, 0)
+Divider.BackgroundTransparency = 1
+Divider.TextColor3 = Color3.fromRGB(150, 150, 150)
+Divider.Font = Enum.Font.GothamBold
+Divider.TextSize = 10
+Divider.Parent = EffectsFrame
+
+-- Helper text
+local Helper = Instance.new("TextLabel")
+Helper.Text = "(Set main color then click a slot)"
+Helper.Size = UDim2.new(1, 0, 0, 15)
+Helper.Position = UDim2.new(0, 0, 0.4, 0)
+Helper.BackgroundTransparency = 1
+Helper.TextColor3 = Color3.fromRGB(100, 100, 100)
+Helper.Font = Enum.Font.Gotham
+Helper.TextSize = 10
+Helper.Parent = EffectsFrame
+
+-- Grid Container for 10 slots
+local GridFrame = Instance.new("Frame")
+GridFrame.Size = UDim2.new(0.9, 0, 0, 60)
+GridFrame.Position = UDim2.new(0.05, 0, 0.46, 0)
+GridFrame.BackgroundTransparency = 1
+GridFrame.Parent = EffectsFrame
+
+local slotButtons = {}
+
+for i = 1, 10 do
+    local slot = Instance.new("TextButton")
+    slot.Name = "Slot"..i
+    slot.Text = tostring(i)
+    slot.TextColor3 = Color3.new(1,1,1)
+    slot.BackgroundColor3 = Color3.fromRGB(40,40,40)
+    slot.Size = UDim2.new(0, 30, 0, 25)
+    
+    local col = ((i-1) % 5) * 35
+    local row = math.floor((i-1) / 5) * 30
+    slot.Position = UDim2.new(0, col, 0, row)
+    
+    Instance.new("UICorner", slot).CornerRadius = UDim.new(0, 4)
+    slot.Parent = GridFrame
+    
+    -- Slot Logic: Save current color to this slot
+    slot.MouseButton1Click:Connect(function()
+        Settings.CustomColors[i] = Settings.PathColor
+        slot.BackgroundColor3 = Settings.PathColor
+        SaveSettings()
+    end)
+    table.insert(slotButtons, slot)
+end
+
+-- Clear Button
+local ClearBtn = Instance.new("TextButton")
+ClearBtn.Size = UDim2.new(0.4, 0, 0, 20)
+ClearBtn.Position = UDim2.new(0.05, 0, 0.69, 0)
+ClearBtn.BackgroundColor3 = Color3.fromRGB(60, 30, 30)
+ClearBtn.Text = "Clear All"
+ClearBtn.TextColor3 = Color3.new(1,0.5,0.5)
+ClearBtn.Font = Enum.Font.Gotham
+Instance.new("UICorner", ClearBtn).CornerRadius = UDim.new(0, 4)
+ClearBtn.Parent = EffectsFrame
+
+-- Fade/Smooth Toggle
+local SmoothBtn = Instance.new("TextButton")
+SmoothBtn.Size = UDim2.new(0.45, 0, 0, 20)
+SmoothBtn.Position = UDim2.new(0.5, 0, 0.69, 0)
+SmoothBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+SmoothBtn.Text = "Fade: ON"
+SmoothBtn.TextColor3 = Color3.new(1,1,1)
+SmoothBtn.Font = Enum.Font.Gotham
+Instance.new("UICorner", SmoothBtn).CornerRadius = UDim.new(0, 4)
+SmoothBtn.Parent = EffectsFrame
+
+-- Speed Input
+local ColorSpeedBox = Instance.new("TextBox")
+ColorSpeedBox.Size = UDim2.new(0.9, 0, 0, 25)
+ColorSpeedBox.Position = UDim2.new(0.05, 0, 0.78, 0)
+ColorSpeedBox.BackgroundColor3 = Color3.fromRGB(40, 40, 45)
+ColorSpeedBox.Text = "Speed: 1"
+ColorSpeedBox.TextColor3 = Color3.new(1,1,1)
+ColorSpeedBox.Font = Enum.Font.Gotham
+Instance.new("UICorner", ColorSpeedBox).CornerRadius = UDim.new(0, 6)
+ColorSpeedBox.Parent = EffectsFrame
+
+-- Play Custom Button
+local PlayCustomBtn = Instance.new("TextButton")
+PlayCustomBtn.Size = UDim2.new(0.9, 0, 0, 25)
+PlayCustomBtn.Position = UDim2.new(0.05, 0, 0.89, 0)
+PlayCustomBtn.BackgroundColor3 = Color3.fromRGB(50, 150, 50)
+PlayCustomBtn.Text = "Play Custom Cycle"
+PlayCustomBtn.TextColor3 = Color3.new(1,1,1)
+PlayCustomBtn.Font = Enum.Font.GothamBold
+Instance.new("UICorner", PlayCustomBtn).CornerRadius = UDim.new(0, 6)
+PlayCustomBtn.Parent = EffectsFrame
+
 --------------------------------------------------------------------------------
--- 2. PERFORMANCE & HELPERS
+-- 2. LOGIC UPDATES
+--------------------------------------------------------------------------------
+local colorData = {h = 0, s = 1, v = 1}
+local draggingWheel = false
+local draggingValue = false
+
+local function updateColor()
+    -- Only update main color if we are in Static mode or defining colors
+    if Settings.ColorMode == "Static" then
+        local c = Color3.fromHSV(colorData.h, colorData.s, colorData.v)
+        Settings.PathColor = c
+        ColorBtn.BackgroundColor3 = c
+        ColorTitle.TextColor3 = c
+        if Zone.Active or Zone.Pos1 then drawZone() end
+        SaveSettings()
+    end
+end
+
+-- Refresh UI from Settings (for LoadSettings)
+local function RefreshUI()
+    SpeedBox.Text = "Speed: " .. Settings.WalkSpeed
+    SafetyBox.Text = "Safe Dist: " .. Settings.SafetyRadius
+    ColorBtn.BackgroundColor3 = Settings.PathColor
+    ColorTitle.TextColor3 = Settings.PathColor
+    
+    if Settings.ColorFade then 
+        SmoothBtn.Text = "Fade: ON"; SmoothBtn.TextColor3 = Color3.new(1,1,1)
+    else 
+        SmoothBtn.Text = "Fade: OFF"; SmoothBtn.TextColor3 = Color3.fromRGB(200,50,50)
+    end
+    ColorSpeedBox.Text = "Speed: " .. Settings.ColorSpeed
+    
+    -- Load slots
+    for i, slot in ipairs(slotButtons) do
+        if Settings.CustomColors[i] then
+            slot.BackgroundColor3 = Settings.CustomColors[i]
+            slot.Text = ""
+        else
+            slot.BackgroundColor3 = Color3.fromRGB(40,40,40)
+            slot.Text = tostring(i)
+        end
+    end
+end
+
+-- Standard Picker Logic
+local function updateWheel(input)
+    local r = Wheel.AbsoluteSize.X / 2
+    local center = Wheel.AbsolutePosition + Vector2.new(r, r)
+    local mouse = Vector2.new(input.Position.X, input.Position.Y)
+    local offset = mouse - center
+    local angle = math.atan2(offset.Y, offset.X)
+    local dist = math.min(offset.Magnitude, r)
+    colorData.h = (math.pi - angle) / (2 * math.pi)
+    colorData.s = dist / r
+    local realDist = dist 
+    local scopePos = Vector2.new(math.cos(angle) * realDist, math.sin(angle) * realDist)
+    WheelScope.Position = UDim2.new(0.5, scopePos.X, 0.5, scopePos.Y)
+    
+    -- If we are in a dynamic mode, stop it and go to static so user can pick
+    if draggingWheel and Settings.ColorMode ~= "Static" then
+        Settings.ColorMode = "Static"
+    end
+    updateColor()
+end
+
+local function updateValue(input)
+    local y = input.Position.Y - ValueSlider.AbsolutePosition.Y
+    local percent = math.clamp(y / ValueSlider.AbsoluteSize.Y, 0, 1)
+    ValueBar.Position = UDim2.new(0.5, 0, percent, 0)
+    colorData.v = 1 - percent
+    updateColor()
+end
+
+Wheel.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 then draggingWheel = true; updateWheel(input) end end)
+ValueSlider.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 then draggingValue = true; updateValue(input) end end)
+UserInputService.InputChanged:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseMovement then if draggingWheel then updateWheel(input) end if draggingValue then updateValue(input) end end end)
+UserInputService.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 then draggingWheel = false; draggingValue = false end end)
+
+-- BUTTON LOGIC
+
+RainbowBtn.MouseButton1Click:Connect(function()
+    Settings.ColorMode = "Rainbow"
+    SaveSettings()
+end)
+
+StrobeBWBtn.MouseButton1Click:Connect(function()
+    Settings.ColorMode = "StrobeBW"
+    SaveSettings()
+end)
+
+ClearBtn.MouseButton1Click:Connect(function()
+    Settings.CustomColors = {}
+    for _, s in ipairs(slotButtons) do
+        s.BackgroundColor3 = Color3.fromRGB(40,40,40)
+        s.Text = s.Name:match("%d+")
+    end
+    SaveSettings()
+end)
+
+SmoothBtn.MouseButton1Click:Connect(function()
+    Settings.ColorFade = not Settings.ColorFade
+    SmoothBtn.Text = Settings.ColorFade and "Fade: ON" or "Fade: OFF"
+    SmoothBtn.TextColor3 = Settings.ColorFade and Color3.new(1,1,1) or Color3.fromRGB(200,50,50)
+    SaveSettings()
+end)
+
+PlayCustomBtn.MouseButton1Click:Connect(function()
+    if #Settings.CustomColors < 1 then return end
+    Settings.ColorMode = "Custom"
+    SaveSettings()
+end)
+
+ColorSpeedBox.FocusLost:Connect(function()
+    local n = tonumber(ColorSpeedBox.Text:match("[%d%.]+"))
+    if n then Settings.ColorSpeed = n; ColorSpeedBox.Text = "Speed: "..n end
+    SaveSettings()
+end)
+
+EffectsMenuBtn.MouseButton1Click:Connect(function()
+    EffectsFrame.Visible = not EffectsFrame.Visible
+    EffectsMenuBtn.Text = EffectsFrame.Visible and "Close Effects <" or "Changing Colors >"
+end)
+
+--------------------------------------------------------------------------------
+-- 3. CORE LOGIC & LOOPS
 --------------------------------------------------------------------------------
 
 local function updateCharacter()
@@ -310,8 +721,8 @@ local function getThreatInfo()
     return closestDist, closestThreatPos
 end
 
--- === VISUALS ===
-local function drawZone()
+-- === VISUALS (Global) ===
+function drawZone()
     zoneVisualFolder:ClearAllChildren()
     if not Zone.Pos1 then return end
     local p1 = Zone.Pos1; local p2 = Zone.Pos2 or Zone.Pos1
@@ -361,36 +772,55 @@ local function getCandyValue(model)
     return 0 
 end
 
+-- NEW: VISIBILITY CHECK (Raycast)
+local function checkSight(targetPos)
+    local origin = rootPart.Position
+    local direction = (targetPos - origin)
+    local params = RaycastParams.new()
+    params.FilterDescendantsInstances = {character, visualFolder, zoneVisualFolder, Workspace:FindFirstChild("CandyCanes")} 
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    
+    local result = Workspace:Raycast(origin, direction, params)
+    if result then
+        return false -- Hit something (Wall/Obstacle)
+    end
+    return true -- Clear path
+end
+
 local function findBestTarget()
     local folder = Workspace:FindFirstChild("CandyCanes")
     if not folder then return nil end
     local myPos = rootPart.Position
-    local bestPart, bestScore = nil, -math.huge 
+    local bestPart = nil
+    local bestScore = -math.huge 
     
     for _, child in pairs(folder:GetChildren()) do
-        -- BLACKLIST CHECK
         local ccModel = child:FindFirstChild("Candy Cane")
         if ccModel then
             local base = ccModel:FindFirstChild("Base")
             if base and base:IsA("BasePart") then
-                -- Ignore if blacklisted and time hasn't passed
-                if Farm.Blacklist[base] and tick() < Farm.Blacklist[base] then
-                    continue
-                end
+                -- Ignore blacklisted targets
+                if Farm.Blacklist[base] and tick() < Farm.Blacklist[base] then continue end
                 
                 if isInZone(base.Position) then
                     local dist = (base.Position - myPos).Magnitude
                     local val = getCandyValue(base)
+                    local isVisible = checkSight(base.Position)
                     
+                    local score = 0
                     if Farm.CurrentMode == "Closest" then
-                        local score = -dist
-                        if score > bestScore then bestScore = score; bestPart = base end
+                        score = -dist
                     else
-                        if val > bestScore then bestScore = val; bestPart = base
-                        elseif val == bestScore and (not bestPart or dist < (bestPart.Position - myPos).Magnitude) then
-                            bestPart = base
-                        end
+                        score = val 
                     end
+                    
+                    -- NEW: MASSIVE PENALTY FOR BLOCKED TARGETS
+                    -- This forces the bot to choose any visible target over a blocked one
+                    if not isVisible then
+                        score = score - 5000 
+                    end
+                    
+                    if score > bestScore then bestScore = score; bestPart = base end
                 end
             end
         end
@@ -401,30 +831,84 @@ end
 local function createPathTo(targetPos)
     if Farm.IsPathfinding then return end
     Farm.IsPathfinding = true
-    local path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, Costs = { Water = 20 } })
-    local success, _ = pcall(function() path:ComputeAsync(rootPart.Position, targetPos) end)
     
-    if success and path.Status == Enum.PathStatus.Success then
-        Farm.Waypoints = path:GetWaypoints()
-        Farm.CurrentWaypointIndex = 2
-        drawPath(Farm.Waypoints)
+    -- CHECK SIGHT AGAIN FOR MOVEMENT LOGIC
+    if checkSight(targetPos) then
+        -- Visible: Safe to instant move (Zero Pause)
+        humanoid:MoveTo(targetPos)
     else
-        if Farm.Status == "Farming" then Farm.LockedTarget = nil end
+        -- Blocked: DO NOT instant move (would hit wall). Wait for pathfinding curve.
     end
-    Farm.IsPathfinding = false
+    
+    task.spawn(function()
+        local path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, Costs = { Water = 20 } })
+        local success, _ = pcall(function() path:ComputeAsync(rootPart.Position, targetPos) end)
+        
+        if success and path.Status == Enum.PathStatus.Success then
+            Farm.Waypoints = path:GetWaypoints()
+            Farm.CurrentWaypointIndex = 2
+            drawPath(Farm.Waypoints)
+        end
+        Farm.IsPathfinding = false
+    end)
 end
 
 --------------------------------------------------------------------------------
--- 3. HEARTBEAT LOOP
+-- 4. HEARTBEAT LOOP (Logic + Colors)
 --------------------------------------------------------------------------------
 RunService.Heartbeat:Connect(function(deltaTime)
+    -- === DYNAMIC COLOR LOGIC ===
+    if Settings.ColorMode == "Rainbow" then
+        local hue = (tick() * Settings.ColorSpeed / 5) % 1
+        local c = Color3.fromHSV(hue, 1, 1)
+        Settings.PathColor = c
+        ColorBtn.BackgroundColor3 = c
+        ColorTitle.TextColor3 = c
+        if Zone.Active then drawZone() end
+        
+    elseif Settings.ColorMode == "StrobeBW" then
+        local t = tick() * Settings.ColorSpeed * 2
+        local isWhite = math.floor(t) % 2 == 0
+        local c = isWhite and Color3.new(1,1,1) or Color3.new(0,0,0)
+        Settings.PathColor = c
+        ColorBtn.BackgroundColor3 = c
+        ColorTitle.TextColor3 = c
+        if Zone.Active then drawZone() end
+
+    elseif Settings.ColorMode == "Custom" and #Settings.CustomColors > 0 then
+        local speed = Settings.ColorSpeed * 0.5
+        local count = #Settings.CustomColors
+        
+        if Settings.ColorFade then
+            -- Smooth transition
+            local t = (tick() * speed) % count
+            local idx1 = math.floor(t) + 1
+            local idx2 = (idx1 % count) + 1
+            local alpha = t - math.floor(t)
+            
+            local c1 = Settings.CustomColors[idx1]
+            local c2 = Settings.CustomColors[idx2]
+            local c = c1:Lerp(c2, alpha)
+            
+            Settings.PathColor = c
+        else
+            -- Instant Step
+            local t = math.floor(tick() * speed * 2) 
+            local idx = (t % count) + 1
+            Settings.PathColor = Settings.CustomColors[idx]
+        end
+        ColorBtn.BackgroundColor3 = Settings.PathColor
+        ColorTitle.TextColor3 = Settings.PathColor
+        if Zone.Active then drawZone() end
+    end
+
+    -- === FARMING LOGIC ===
     if not Farm.Enabled then return end
     if not character or not humanoid or humanoid.Health <= 0 then return end
     humanoid.WalkSpeed = Settings.WalkSpeed; humanoid.AutoRotate = true 
     
     updateSafezoneCache()
     
-    -- === EVASION LOGIC ===
     local threatDist, threatPos = getThreatInfo()
     if Farm.Status == "Fleeing" or Farm.Status == "Waiting" then
         StatusLabel.Text = "Status: EVADING (" .. math.floor(threatDist) .. " studs)"
@@ -464,13 +948,13 @@ RunService.Heartbeat:Connect(function(deltaTime)
         return
     end
     
-    -- === FARMING ===
     Farm.Status = "Farming"
     if not Farm.LockedTarget or not Farm.LockedTarget.Parent or Farm.LockedTarget.Name == "Safezone" then
         local newTarget = findBestTarget()
         if newTarget then
             Farm.LockedTarget = newTarget; createPathTo(newTarget.Position)
             StatusLabel.Text = "Status: Farming"
+            -- DEAD CENTER: Removed offset logic to ensure we hit the exact center
         else
             StatusLabel.Text = "Status: Searching..."
         end
@@ -478,43 +962,115 @@ RunService.Heartbeat:Connect(function(deltaTime)
     end
     
     local distToTarget = (rootPart.Position - Farm.LockedTarget.Position).Magnitude
+    
+    -- === ZERO-PAUSE COLLECTION LOGIC ===
     if distToTarget < Settings.CollectDistance then
-        Farm.LockedTarget = nil; Farm.Waypoints = {}; visualFolder:ClearAllChildren()
-        return 
+        -- Instead of clearing and returning, immediately switch to next target
+        -- 1. Blacklist current to prevent re-targeting
+        Farm.Blacklist[Farm.LockedTarget] = tick() + 2 
+        
+        -- 2. Find new target NOW
+        local newTarget = findBestTarget()
+        
+        if newTarget then
+            Farm.LockedTarget = newTarget
+            Farm.Waypoints = {}
+            Farm.CurrentWaypointIndex = 2
+            -- Update dist for movement logic below
+            distToTarget = (rootPart.Position - Farm.LockedTarget.Position).Magnitude
+        else
+            -- No new targets? Now we can rest.
+            Farm.LockedTarget = nil; Farm.Waypoints = {}; visualFolder:ClearAllChildren()
+            return 
+        end
     end
     
+    -- === IMPROVED REALISTIC MOVEMENT ===
+    local targetPos = nil
+    local isFinal = false
+    
     if distToTarget < Settings.DirectMoveDistance then
-        local dir = (Farm.LockedTarget.Position - rootPart.Position).Unit
-        humanoid:MoveTo(Farm.LockedTarget.Position + (dir * 3))
+        targetPos = Farm.LockedTarget.Position
+        isFinal = true
     elseif Farm.Waypoints and #Farm.Waypoints >= Farm.CurrentWaypointIndex then
-        local nextWaypoint = Farm.Waypoints[Farm.CurrentWaypointIndex]
-        humanoid:MoveTo(nextWaypoint.Position)
+        local wp = Farm.Waypoints[Farm.CurrentWaypointIndex]
+        targetPos = wp.Position
         
-        -- JUMP LOGIC
-        if nextWaypoint.Action == Enum.PathWaypointAction.Jump or (nextWaypoint.Position.Y > rootPart.Position.Y + 2) then
-            humanoid.Jump = true 
+        -- CURVY SHORTCUTS (Corner Cutting)
+        -- Increase blend dist to 8 for smoother/curvier turns
+        if Farm.CurrentWaypointIndex < #Farm.Waypoints then
+             local cutDist = 8 
+             if (rootPart.Position - targetPos).Magnitude < cutDist then
+                 Farm.CurrentWaypointIndex = Farm.CurrentWaypointIndex + 1
+                 if Farm.Waypoints[Farm.CurrentWaypointIndex] then
+                     targetPos = Farm.Waypoints[Farm.CurrentWaypointIndex].Position
+                 end
+             end
         end
         
-        if (rootPart.Position - nextWaypoint.Position).Magnitude < 4 then
-            Farm.CurrentWaypointIndex = Farm.CurrentWaypointIndex + 1
+        -- Jump Logic
+        if wp.Action == Enum.PathWaypointAction.Jump or (targetPos.Y > rootPart.Position.Y + 2) then
+             humanoid.Jump = true 
         end
     else
         createPathTo(Farm.LockedTarget.Position)
+        return
     end
     
-    -- === ANTI-STUCK (3 SECONDS) ===
+    -- APPLY REALISTIC SWAY (Perpendicular Weave)
+    if targetPos then
+        local dist = (targetPos - rootPart.Position).Magnitude
+        
+        -- Direction we want to go
+        local moveDir = (targetPos - rootPart.Position).Unit
+        
+        -- Perpendicular vector (Right relative to path)
+        local rightVec = moveDir:Cross(Vector3.new(0,1,0))
+        
+        -- Time-based sway
+        local t = tick()
+        -- High freq sway (steps/jitter)
+        local stepSway = math.sin(t * 5) * 0.5 
+        -- Low freq sway (overall path curve)
+        local pathCurve = math.sin(t * 1) * 2.5 
+        
+        -- Combine
+        local totalSwayAmp = stepSway + pathCurve
+        
+        -- DAMPENING: Reduce sway as we get closer to the FINAL target to hit dead center
+        if isFinal and dist < 5 then
+            totalSwayAmp = totalSwayAmp * (dist / 5)
+        end
+        
+        local offset = rightVec * totalSwayAmp
+        
+        -- Apply
+        humanoid:MoveTo(targetPos + offset)
+        
+        -- AUTO JUMP / UNSTUCK
+        -- Check if there is an obstacle in front
+        local lookDir = (targetPos - rootPart.Position).Unit
+        local origin = rootPart.Position
+        local rayParams = RaycastParams.new()
+        rayParams.FilterDescendantsInstances = {character, visualFolder, zoneVisualFolder, Workspace:FindFirstChild("CandyCanes")}
+        rayParams.FilterType = Enum.RaycastFilterType.Exclude
+        
+        -- Raycast at knee height (approx 2 studs down from HRP center)
+        local kneePos = origin - Vector3.new(0, 2, 0)
+        local hit = Workspace:Raycast(kneePos, lookDir * 4, rayParams)
+        
+        if hit and hit.Instance.CanCollide then
+             -- Something is blocking feet/knees -> JUMP
+             humanoid.Jump = true
+        end
+    end
+    
     if (rootPart.Position - Farm.LastPosition).Magnitude < 0.2 then
         Farm.StuckTimer = Farm.StuckTimer + deltaTime
         if Farm.StuckTimer > Settings.StuckThreshold then 
             humanoid.Jump = true
-            
-            -- Blacklist this target for 10 seconds
-            if Farm.LockedTarget then
-                Farm.Blacklist[Farm.LockedTarget] = tick() + 10
-            end
-            
-            Farm.LockedTarget = nil -- Abandon Target
-            Farm.StuckTimer = 0
+            if Farm.LockedTarget then Farm.Blacklist[Farm.LockedTarget] = tick() + 10 end
+            Farm.LockedTarget = nil; Farm.StuckTimer = 0
             StatusLabel.Text = "Status: STUCK - SWITCHING TARGET"
         end
     else
@@ -524,7 +1080,7 @@ RunService.Heartbeat:Connect(function(deltaTime)
 end)
 
 --------------------------------------------------------------------------------
--- 4. BUTTONS
+-- 5. BUTTONS (STANDARD)
 --------------------------------------------------------------------------------
 ToggleBtn.MouseButton1Click:Connect(function()
     Farm.Enabled = not Farm.Enabled
@@ -535,12 +1091,14 @@ ToggleBtn.MouseButton1Click:Connect(function()
         ToggleBtn.Text = "FARM: OFF"; ToggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
         humanoid:MoveTo(rootPart.Position); visualFolder:ClearAllChildren(); StatusLabel.Text = "Status: Idle"
     end
+    SaveSettings()
 end)
 
 ModeBtn.MouseButton1Click:Connect(function()
     Farm.CurrentMode = (Farm.CurrentMode == "Closest") and "Highest" or "Closest"
     ModeBtn.Text = "Mode: " .. Farm.CurrentMode
     if Farm.Enabled then Farm.LockedTarget = nil end
+    SaveSettings()
 end)
 
 OpenSettingsBtn.MouseButton1Click:Connect(function()
@@ -551,12 +1109,12 @@ end)
 SpeedBox.FocusLost:Connect(function()
     local num = tonumber(string.match(SpeedBox.Text, "%d+"))
     if num then Settings.WalkSpeed = num; SpeedBox.Text = "Speed: " .. num end
+    SaveSettings()
 end)
 
 ColorBtn.MouseButton1Click:Connect(function()
-    local rng = Color3.fromHSV(math.random(), 1, 1)
-    Settings.PathColor = rng; ColorBtn.BackgroundColor3 = rng
-    if Zone.Active or Zone.Pos1 then drawZone() end
+    ColorFrame.Visible = not ColorFrame.Visible
+    ColorBtn.Text = ColorFrame.Visible and "Close Picker <" or "Color Picker >"
 end)
 
 SafetyBox.FocusLost:Connect(function()
@@ -565,6 +1123,7 @@ SafetyBox.FocusLost:Connect(function()
         Settings.SafetyRadius = num
         Settings.ResumeRadius = num + 20
         SafetyBox.Text = "Safe Dist: " .. num
+        SaveSettings()
     end
 end)
 
@@ -574,11 +1133,12 @@ AvoidBtn.MouseButton1Click:Connect(function()
         AvoidBtn.Text = "Avoid Players: OFF"
         AvoidBtn.TextColor3 = Color3.fromRGB(255, 100, 100)
     else
-        local num = tonumber(string.match(SafetyBox.Text, "%d+")) or 40
+        local num = tonumber(string.match(SafetyBox.Text, "%d+")) or 25
         Settings.SafetyRadius = num
         AvoidBtn.Text = "Avoid Players: ON"
         AvoidBtn.TextColor3 = Color3.fromRGB(100, 255, 100)
     end
+    SaveSettings()
 end)
 
 Pos1Btn.MouseButton1Click:Connect(function()
@@ -599,3 +1159,5 @@ ResetZoneBtn.MouseButton1Click:Connect(function()
 end)
 
 player.CharacterAdded:Connect(updateCharacter)
+LoadSettings() -- Load at start
+RefreshUI() -- Apply loaded settings to UI
