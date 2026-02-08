@@ -1,0 +1,601 @@
+-- SERVICES
+local Players = game:GetService("Players")
+local PathfindingService = game:GetService("PathfindingService")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+local Workspace = game:GetService("Workspace")
+
+-- PLAYER
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+local rootPart = character:WaitForChild("HumanoidRootPart")
+
+-- CACHE
+local SafezoneCache = {}
+local LastSafezoneUpdate = 0
+
+-- STATE VARIABLES
+local Farm = {
+    Enabled = false,
+    Status = "Idle",
+    LockedTarget = nil,      
+    Waypoints = {},
+    CurrentWaypointIndex = 2,
+    LastPosition = Vector3.zero,
+    StuckTimer = 0,
+    IsPathfinding = false,
+    CurrentMode = "Closest",
+    Blacklist = {} -- Stores stuck targets
+}
+
+-- ZONE STATE
+local Zone = {
+    Pos1 = nil,
+    Pos2 = nil,
+    Active = false
+}
+
+-- SETTINGS
+local Settings = {
+    WalkSpeed = 16,
+    PathColor = Color3.fromRGB(0, 255, 255), -- Cyan
+    SafetyRadius = 40,
+    ResumeRadius = 60,
+    CollectDistance = 2,    
+    DirectMoveDistance = 15,
+    StuckThreshold = 3 -- Seconds before giving up
+}
+
+-- VISUALS
+local visualFolder = Instance.new("Folder")
+visualFolder.Name = "FarmVisuals_V15"
+visualFolder.Parent = Workspace
+
+local zoneVisualFolder = Instance.new("Folder")
+zoneVisualFolder.Name = "ZoneVisuals"
+zoneVisualFolder.Parent = Workspace
+
+--------------------------------------------------------------------------------
+-- 1. GUI SYSTEM (V8 STYLE)
+--------------------------------------------------------------------------------
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "UltimateFarmGUI_V15"
+ScreenGui.Parent = CoreGui
+ScreenGui.ResetOnSpawn = false
+
+-- === MAIN WINDOW ===
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 220, 0, 260) 
+MainFrame.Position = UDim2.new(0.02, 0, 0.4, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Draggable = true
+MainFrame.Parent = ScreenGui
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 8)
+
+-- Title
+local Title = Instance.new("TextLabel")
+Title.Text = "CANDY ZONE V15"
+Title.Size = UDim2.new(1, 0, 0, 30)
+Title.BackgroundTransparency = 1
+Title.TextColor3 = Color3.new(1,1,1)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 14
+Title.Parent = MainFrame
+
+-- Close X
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Text = "X"
+CloseBtn.Size = UDim2.new(0, 30, 0, 30)
+CloseBtn.Position = UDim2.new(1, -30, 0, 0)
+CloseBtn.BackgroundTransparency = 1
+CloseBtn.TextColor3 = Color3.fromRGB(255, 60, 60)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 14
+CloseBtn.Parent = MainFrame
+CloseBtn.MouseButton1Click:Connect(function() 
+    ScreenGui:Destroy() 
+    visualFolder:Destroy()
+    zoneVisualFolder:Destroy()
+end)
+
+-- Toggle Button
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.Size = UDim2.new(0.9, 0, 0, 45)
+ToggleBtn.Position = UDim2.new(0.05, 0, 0.15, 0)
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50) 
+ToggleBtn.Text = "FARM: OFF"
+ToggleBtn.TextColor3 = Color3.new(1,1,1)
+ToggleBtn.Font = Enum.Font.GothamBold
+ToggleBtn.TextSize = 16
+Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(0, 6)
+ToggleBtn.Parent = MainFrame
+
+-- Mode Button
+local ModeBtn = Instance.new("TextButton")
+ModeBtn.Size = UDim2.new(0.9, 0, 0, 35)
+ModeBtn.Position = UDim2.new(0.05, 0, 0.38, 0)
+ModeBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 60) 
+ModeBtn.Text = "Mode: Closest"
+ModeBtn.TextColor3 = Color3.fromRGB(200, 200, 255)
+ModeBtn.Font = Enum.Font.Gotham
+ModeBtn.TextSize = 14
+Instance.new("UICorner", ModeBtn).CornerRadius = UDim.new(0, 6)
+ModeBtn.Parent = MainFrame
+
+-- Settings Button
+local OpenSettingsBtn = Instance.new("TextButton")
+OpenSettingsBtn.Size = UDim2.new(0.9, 0, 0, 35)
+OpenSettingsBtn.Position = UDim2.new(0.05, 0, 0.58, 0)
+OpenSettingsBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 70) 
+OpenSettingsBtn.Text = "Open Settings >"
+OpenSettingsBtn.TextColor3 = Color3.new(1, 1, 1)
+OpenSettingsBtn.Font = Enum.Font.Gotham
+OpenSettingsBtn.TextSize = 14
+Instance.new("UICorner", OpenSettingsBtn).CornerRadius = UDim.new(0, 6)
+OpenSettingsBtn.Parent = MainFrame
+
+-- Status Label
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Text = "Status: Idle"
+StatusLabel.Size = UDim2.new(0.9, 0, 0, 20)
+StatusLabel.Position = UDim2.new(0.05, 0, 0.8, 0)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.TextColor3 = Color3.new(0.6, 0.6, 0.6)
+StatusLabel.Font = Enum.Font.Gotham
+StatusLabel.TextSize = 12
+StatusLabel.Parent = MainFrame
+
+-- === SETTINGS WINDOW ===
+local SettingsFrame = Instance.new("Frame")
+SettingsFrame.Name = "SettingsFrame"
+SettingsFrame.Size = UDim2.new(0, 200, 0, 380)
+SettingsFrame.Position = UDim2.new(1.05, 0, 0, 0) 
+SettingsFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+SettingsFrame.Visible = false
+SettingsFrame.Parent = MainFrame
+Instance.new("UICorner", SettingsFrame).CornerRadius = UDim.new(0, 8)
+
+local SetTitle = Title:Clone()
+SetTitle.Text = "SETTINGS"
+SetTitle.Parent = SettingsFrame
+
+-- Speed Input
+local SpeedBox = Instance.new("TextBox")
+SpeedBox.Size = UDim2.new(0.9, 0, 0, 30)
+SpeedBox.Position = UDim2.new(0.05, 0, 0.12, 0)
+SpeedBox.BackgroundColor3 = Color3.fromRGB(50, 50, 55)
+SpeedBox.Text = "Speed: 16"
+SpeedBox.TextColor3 = Color3.new(1,1,1)
+SpeedBox.Font = Enum.Font.Gotham
+Instance.new("UICorner", SpeedBox).CornerRadius = UDim.new(0, 6)
+SpeedBox.Parent = SettingsFrame
+
+-- Color Button
+local ColorBtn = Instance.new("TextButton")
+ColorBtn.Size = UDim2.new(0.9, 0, 0, 30)
+ColorBtn.Position = UDim2.new(0.05, 0, 0.22, 0)
+ColorBtn.BackgroundColor3 = Settings.PathColor
+ColorBtn.Text = "Path Color"
+ColorBtn.TextColor3 = Color3.new(0,0,0)
+ColorBtn.Font = Enum.Font.Gotham
+Instance.new("UICorner", ColorBtn).CornerRadius = UDim.new(0, 6)
+ColorBtn.Parent = SettingsFrame
+
+-- Safety Input
+local SafetyBox = Instance.new("TextBox")
+SafetyBox.Size = UDim2.new(0.9, 0, 0, 30)
+SafetyBox.Position = UDim2.new(0.05, 0, 0.32, 0)
+SafetyBox.BackgroundColor3 = Color3.fromRGB(50, 40, 40)
+SafetyBox.Text = "Safe Dist: 40"
+SafetyBox.TextColor3 = Color3.new(1,1,1)
+SafetyBox.Font = Enum.Font.Gotham
+Instance.new("UICorner", SafetyBox).CornerRadius = UDim.new(0, 6)
+SafetyBox.Parent = SettingsFrame
+
+-- Avoid Toggle
+local AvoidBtn = Instance.new("TextButton")
+AvoidBtn.Size = UDim2.new(0.9, 0, 0, 30)
+AvoidBtn.Position = UDim2.new(0.05, 0, 0.42, 0)
+AvoidBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 45)
+AvoidBtn.Text = "Avoid Players: ON"
+AvoidBtn.TextColor3 = Color3.fromRGB(100, 255, 100)
+AvoidBtn.Font = Enum.Font.Gotham
+Instance.new("UICorner", AvoidBtn).CornerRadius = UDim.new(0, 6)
+AvoidBtn.Parent = SettingsFrame
+
+-- === ZONE CHECK SECTION ===
+local ZoneTitle = Instance.new("TextLabel")
+ZoneTitle.Text = "--- ZONE CHECK ONLY ---"
+ZoneTitle.Size = UDim2.new(1, 0, 0, 20)
+ZoneTitle.Position = UDim2.new(0, 0, 0.54, 0)
+ZoneTitle.BackgroundTransparency = 1
+ZoneTitle.TextColor3 = Color3.fromRGB(200, 200, 200)
+ZoneTitle.Font = Enum.Font.GothamBold
+ZoneTitle.TextSize = 12
+ZoneTitle.Parent = SettingsFrame
+
+local Pos1Btn = Instance.new("TextButton")
+Pos1Btn.Size = UDim2.new(0.9, 0, 0, 30)
+Pos1Btn.Position = UDim2.new(0.05, 0, 0.62, 0)
+Pos1Btn.BackgroundColor3 = Color3.fromRGB(60, 60, 80) 
+Pos1Btn.Text = "Set Position 1"
+Pos1Btn.TextColor3 = Color3.new(1,1,1)
+Pos1Btn.Font = Enum.Font.Gotham
+Instance.new("UICorner", Pos1Btn).CornerRadius = UDim.new(0, 6)
+Pos1Btn.Parent = SettingsFrame
+
+local Pos2Btn = Instance.new("TextButton")
+Pos2Btn.Size = UDim2.new(0.9, 0, 0, 30)
+Pos2Btn.Position = UDim2.new(0.05, 0, 0.74, 0)
+Pos2Btn.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
+Pos2Btn.Text = "Set Position 2"
+Pos2Btn.TextColor3 = Color3.new(1,1,1)
+Pos2Btn.Font = Enum.Font.Gotham
+Instance.new("UICorner", Pos2Btn).CornerRadius = UDim.new(0, 6)
+Pos2Btn.Parent = SettingsFrame
+
+local ResetZoneBtn = Instance.new("TextButton")
+ResetZoneBtn.Size = UDim2.new(0.9, 0, 0, 30)
+ResetZoneBtn.Position = UDim2.new(0.05, 0, 0.86, 0)
+ResetZoneBtn.BackgroundColor3 = Color3.fromRGB(80, 40, 40)
+ResetZoneBtn.Text = "Reset Zone"
+ResetZoneBtn.TextColor3 = Color3.new(1,0.8,0.8)
+ResetZoneBtn.Font = Enum.Font.Gotham
+Instance.new("UICorner", ResetZoneBtn).CornerRadius = UDim.new(0, 6)
+ResetZoneBtn.Parent = SettingsFrame
+
+--------------------------------------------------------------------------------
+-- 2. PERFORMANCE & HELPERS
+--------------------------------------------------------------------------------
+
+local function updateCharacter()
+    character = player.Character or player.CharacterAdded:Wait()
+    humanoid = character:WaitForChild("Humanoid")
+    rootPart = character:WaitForChild("HumanoidRootPart")
+    humanoid.AutoRotate = true 
+end
+
+local function updateSafezoneCache()
+    if tick() - LastSafezoneUpdate < 10 then return end
+    LastSafezoneUpdate = tick()
+    SafezoneCache = {}
+    for _, item in pairs(Workspace:GetDescendants()) do
+        if item.Name == "Safezone" and item:IsA("BasePart") then
+            table.insert(SafezoneCache, item)
+        end
+    end
+end
+
+local function isInsideSafezone(char)
+    if not char then return false end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return false end
+    for _, zonePart in pairs(SafezoneCache) do
+        local dist = (zonePart.Position - root.Position).Magnitude
+        local size = math.max(zonePart.Size.X, zonePart.Size.Z)
+        if dist < (size * 0.6) then return true end
+    end
+    return false
+end
+
+local function getBestEscapeSafezone(threatPos)
+    local bestZone = nil
+    local bestScore = -math.huge
+    for _, zonePart in pairs(SafezoneCache) do
+        local distToMe = (zonePart.Position - rootPart.Position).Magnitude
+        local distToEnemy = (zonePart.Position - threatPos).Magnitude
+        local score = distToEnemy - (distToMe * 1.5) 
+        if score > bestScore then bestScore = score; bestZone = zonePart end
+    end
+    return bestZone
+end
+
+local function getThreatInfo()
+    local closestDist = math.huge
+    local closestThreatPos = nil
+    for _, other in pairs(Players:GetPlayers()) do
+        if other ~= player and other.Character and other.Character:FindFirstChild("HumanoidRootPart") then
+            if not isInsideSafezone(other.Character) then
+                local dist = (other.Character.HumanoidRootPart.Position - rootPart.Position).Magnitude
+                if dist < closestDist then 
+                    closestDist = dist; closestThreatPos = other.Character.HumanoidRootPart.Position
+                end
+            end
+        end
+    end
+    return closestDist, closestThreatPos
+end
+
+-- === VISUALS ===
+local function drawZone()
+    zoneVisualFolder:ClearAllChildren()
+    if not Zone.Pos1 then return end
+    local p1 = Zone.Pos1; local p2 = Zone.Pos2 or Zone.Pos1
+    local minX, maxX = math.min(p1.X, p2.X), math.max(p1.X, p2.X)
+    local minZ, maxZ = math.min(p1.Z, p2.Z), math.max(p1.Z, p2.Z)
+    local yVal = p1.Y 
+    local t = 0.4; local color = Settings.PathColor
+    local function l(a,b)
+        local d=(a-b).Magnitude
+        if d<0.1 then return end
+        local p=Instance.new("Part");p.Anchored=true;p.CanCollide=false;p.Material=Enum.Material.Neon;p.Color=color;p.Size=Vector3.new(t,t,d)
+        p.CFrame=CFrame.lookAt(a,b)*CFrame.new(0,0,-d/2);p.Parent=zoneVisualFolder
+    end
+    local c1=Vector3.new(minX,yVal,minZ);local c2=Vector3.new(maxX,yVal,minZ);local c3=Vector3.new(maxX,yVal,maxZ);local c4=Vector3.new(minX,yVal,maxZ)
+    l(c1,c2);l(c2,c3);l(c3,c4);l(c4,c1)
+    local ty=yVal+10;local t1=Vector3.new(minX,ty,minZ);local t2=Vector3.new(maxX,ty,minZ);local t3=Vector3.new(maxX,ty,maxZ);local t4=Vector3.new(minX,ty,maxZ)
+    l(t1,t2);l(t2,t3);l(t3,t4);l(t4,t1);l(c1,t1);l(c2,t2);l(c3,t3);l(c4,t4)
+end
+
+local function drawPath(waypoints)
+    visualFolder:ClearAllChildren()
+    if not Farm.Enabled then return end
+    for i = 1, #waypoints - 1 do
+        local p1, p2 = waypoints[i].Position, waypoints[i+1].Position
+        local dist = (p1 - p2).Magnitude
+        if dist > 0.1 then
+            local l = Instance.new("Part");l.Anchored=true;l.CanCollide=false;l.Material=Enum.Material.Neon;l.Color=Settings.PathColor;l.Size=Vector3.new(0.3,0.3,dist)
+            l.CFrame=CFrame.lookAt(p1,p2)*CFrame.new(0,0,-dist/2);l.Parent=visualFolder
+        end
+    end
+end
+
+-- === CORE LOGIC ===
+local function isInZone(pos)
+    if not Zone.Active then return true end
+    local minX, maxX = math.min(Zone.Pos1.X, Zone.Pos2.X), math.max(Zone.Pos1.X, Zone.Pos2.X)
+    local minZ, maxZ = math.min(Zone.Pos1.Z, Zone.Pos2.Z), math.max(Zone.Pos1.Z, Zone.Pos2.Z)
+    return (pos.X >= minX and pos.X <= maxX) and (pos.Z >= minZ and pos.Z <= maxZ)
+end
+
+local function getCandyValue(model)
+    local attach = model:FindFirstChild("Attachment")
+    if attach and attach:FindFirstChild("BillboardGui") then
+        local lbl = attach.BillboardGui:FindFirstChild("TextLabel")
+        if lbl then return tonumber(lbl.Text:match("%d+")) or 0 end
+    end
+    return 0 
+end
+
+local function findBestTarget()
+    local folder = Workspace:FindFirstChild("CandyCanes")
+    if not folder then return nil end
+    local myPos = rootPart.Position
+    local bestPart, bestScore = nil, -math.huge 
+    
+    for _, child in pairs(folder:GetChildren()) do
+        -- BLACKLIST CHECK
+        local ccModel = child:FindFirstChild("Candy Cane")
+        if ccModel then
+            local base = ccModel:FindFirstChild("Base")
+            if base and base:IsA("BasePart") then
+                -- Ignore if blacklisted and time hasn't passed
+                if Farm.Blacklist[base] and tick() < Farm.Blacklist[base] then
+                    continue
+                end
+                
+                if isInZone(base.Position) then
+                    local dist = (base.Position - myPos).Magnitude
+                    local val = getCandyValue(base)
+                    
+                    if Farm.CurrentMode == "Closest" then
+                        local score = -dist
+                        if score > bestScore then bestScore = score; bestPart = base end
+                    else
+                        if val > bestScore then bestScore = val; bestPart = base
+                        elseif val == bestScore and (not bestPart or dist < (bestPart.Position - myPos).Magnitude) then
+                            bestPart = base
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestPart
+end
+
+local function createPathTo(targetPos)
+    if Farm.IsPathfinding then return end
+    Farm.IsPathfinding = true
+    local path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, Costs = { Water = 20 } })
+    local success, _ = pcall(function() path:ComputeAsync(rootPart.Position, targetPos) end)
+    
+    if success and path.Status == Enum.PathStatus.Success then
+        Farm.Waypoints = path:GetWaypoints()
+        Farm.CurrentWaypointIndex = 2
+        drawPath(Farm.Waypoints)
+    else
+        if Farm.Status == "Farming" then Farm.LockedTarget = nil end
+    end
+    Farm.IsPathfinding = false
+end
+
+--------------------------------------------------------------------------------
+-- 3. HEARTBEAT LOOP
+--------------------------------------------------------------------------------
+RunService.Heartbeat:Connect(function(deltaTime)
+    if not Farm.Enabled then return end
+    if not character or not humanoid or humanoid.Health <= 0 then return end
+    humanoid.WalkSpeed = Settings.WalkSpeed; humanoid.AutoRotate = true 
+    
+    updateSafezoneCache()
+    
+    -- === EVASION LOGIC ===
+    local threatDist, threatPos = getThreatInfo()
+    if Farm.Status == "Fleeing" or Farm.Status == "Waiting" then
+        StatusLabel.Text = "Status: EVADING (" .. math.floor(threatDist) .. " studs)"
+        if threatDist > Settings.ResumeRadius then
+            Farm.Status = "Idle"; Farm.LockedTarget = nil; visualFolder:ClearAllChildren()
+        else
+            if Farm.LockedTarget then
+                local dist = (rootPart.Position - Farm.LockedTarget.Position).Magnitude
+                if dist > 5 then
+                    if Farm.Waypoints and #Farm.Waypoints >= Farm.CurrentWaypointIndex then
+                        humanoid:MoveTo(Farm.Waypoints[Farm.CurrentWaypointIndex].Position)
+                        if (rootPart.Position - Farm.Waypoints[Farm.CurrentWaypointIndex].Position).Magnitude < 4 then
+                            Farm.CurrentWaypointIndex = Farm.CurrentWaypointIndex + 1
+                        end
+                    else
+                        createPathTo(Farm.LockedTarget.Position)
+                    end
+                else
+                    Farm.Status = "Waiting"; humanoid:MoveTo(rootPart.Position)
+                end
+            end
+            return 
+        end
+    end
+    
+    if threatDist < Settings.SafetyRadius then
+        Farm.Status = "Fleeing"
+        StatusLabel.Text = "Status: THREAT! CALCULATING ESCAPE..."
+        local bestSafezone = getBestEscapeSafezone(threatPos)
+        if bestSafezone then
+            Farm.LockedTarget = bestSafezone
+            createPathTo(bestSafezone.Position)
+        else
+            local awayDir = (rootPart.Position - threatPos).Unit
+            humanoid:MoveTo(rootPart.Position + (awayDir * 20))
+        end
+        return
+    end
+    
+    -- === FARMING ===
+    Farm.Status = "Farming"
+    if not Farm.LockedTarget or not Farm.LockedTarget.Parent or Farm.LockedTarget.Name == "Safezone" then
+        local newTarget = findBestTarget()
+        if newTarget then
+            Farm.LockedTarget = newTarget; createPathTo(newTarget.Position)
+            StatusLabel.Text = "Status: Farming"
+        else
+            StatusLabel.Text = "Status: Searching..."
+        end
+        return
+    end
+    
+    local distToTarget = (rootPart.Position - Farm.LockedTarget.Position).Magnitude
+    if distToTarget < Settings.CollectDistance then
+        Farm.LockedTarget = nil; Farm.Waypoints = {}; visualFolder:ClearAllChildren()
+        return 
+    end
+    
+    if distToTarget < Settings.DirectMoveDistance then
+        local dir = (Farm.LockedTarget.Position - rootPart.Position).Unit
+        humanoid:MoveTo(Farm.LockedTarget.Position + (dir * 3))
+    elseif Farm.Waypoints and #Farm.Waypoints >= Farm.CurrentWaypointIndex then
+        local nextWaypoint = Farm.Waypoints[Farm.CurrentWaypointIndex]
+        humanoid:MoveTo(nextWaypoint.Position)
+        
+        -- JUMP LOGIC
+        if nextWaypoint.Action == Enum.PathWaypointAction.Jump or (nextWaypoint.Position.Y > rootPart.Position.Y + 2) then
+            humanoid.Jump = true 
+        end
+        
+        if (rootPart.Position - nextWaypoint.Position).Magnitude < 4 then
+            Farm.CurrentWaypointIndex = Farm.CurrentWaypointIndex + 1
+        end
+    else
+        createPathTo(Farm.LockedTarget.Position)
+    end
+    
+    -- === ANTI-STUCK (3 SECONDS) ===
+    if (rootPart.Position - Farm.LastPosition).Magnitude < 0.2 then
+        Farm.StuckTimer = Farm.StuckTimer + deltaTime
+        if Farm.StuckTimer > Settings.StuckThreshold then 
+            humanoid.Jump = true
+            
+            -- Blacklist this target for 10 seconds
+            if Farm.LockedTarget then
+                Farm.Blacklist[Farm.LockedTarget] = tick() + 10
+            end
+            
+            Farm.LockedTarget = nil -- Abandon Target
+            Farm.StuckTimer = 0
+            StatusLabel.Text = "Status: STUCK - SWITCHING TARGET"
+        end
+    else
+        Farm.StuckTimer = 0
+    end
+    Farm.LastPosition = rootPart.Position
+end)
+
+--------------------------------------------------------------------------------
+-- 4. BUTTONS
+--------------------------------------------------------------------------------
+ToggleBtn.MouseButton1Click:Connect(function()
+    Farm.Enabled = not Farm.Enabled
+    if Farm.Enabled then
+        ToggleBtn.Text = "FARM: ON"; ToggleBtn.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
+        Farm.LockedTarget = nil; Farm.Status = "Idle"; updateCharacter()
+    else
+        ToggleBtn.Text = "FARM: OFF"; ToggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+        humanoid:MoveTo(rootPart.Position); visualFolder:ClearAllChildren(); StatusLabel.Text = "Status: Idle"
+    end
+end)
+
+ModeBtn.MouseButton1Click:Connect(function()
+    Farm.CurrentMode = (Farm.CurrentMode == "Closest") and "Highest" or "Closest"
+    ModeBtn.Text = "Mode: " .. Farm.CurrentMode
+    if Farm.Enabled then Farm.LockedTarget = nil end
+end)
+
+OpenSettingsBtn.MouseButton1Click:Connect(function()
+    SettingsFrame.Visible = not SettingsFrame.Visible
+    OpenSettingsBtn.Text = SettingsFrame.Visible and "Close Settings <" or "Open Settings >"
+end)
+
+SpeedBox.FocusLost:Connect(function()
+    local num = tonumber(string.match(SpeedBox.Text, "%d+"))
+    if num then Settings.WalkSpeed = num; SpeedBox.Text = "Speed: " .. num end
+end)
+
+ColorBtn.MouseButton1Click:Connect(function()
+    local rng = Color3.fromHSV(math.random(), 1, 1)
+    Settings.PathColor = rng; ColorBtn.BackgroundColor3 = rng
+    if Zone.Active or Zone.Pos1 then drawZone() end
+end)
+
+SafetyBox.FocusLost:Connect(function()
+    local num = tonumber(string.match(SafetyBox.Text, "%d+"))
+    if num then
+        Settings.SafetyRadius = num
+        Settings.ResumeRadius = num + 20
+        SafetyBox.Text = "Safe Dist: " .. num
+    end
+end)
+
+AvoidBtn.MouseButton1Click:Connect(function()
+    if Settings.SafetyRadius > 0 then
+        Settings.SafetyRadius = 0
+        AvoidBtn.Text = "Avoid Players: OFF"
+        AvoidBtn.TextColor3 = Color3.fromRGB(255, 100, 100)
+    else
+        local num = tonumber(string.match(SafetyBox.Text, "%d+")) or 40
+        Settings.SafetyRadius = num
+        AvoidBtn.Text = "Avoid Players: ON"
+        AvoidBtn.TextColor3 = Color3.fromRGB(100, 255, 100)
+    end
+end)
+
+Pos1Btn.MouseButton1Click:Connect(function()
+    Zone.Pos1 = rootPart.Position; Pos1Btn.Text = "Pos 1: SET"; Pos1Btn.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
+    if Zone.Pos1 and Zone.Pos2 then Zone.Active = true end; drawZone()
+end)
+
+Pos2Btn.MouseButton1Click:Connect(function()
+    Zone.Pos2 = rootPart.Position; Pos2Btn.Text = "Pos 2: SET"; Pos2Btn.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
+    if Zone.Pos1 and Zone.Pos2 then Zone.Active = true end; drawZone()
+end)
+
+ResetZoneBtn.MouseButton1Click:Connect(function()
+    Zone.Pos1 = nil; Zone.Pos2 = nil; Zone.Active = false
+    Pos1Btn.Text = "Set Position 1"; Pos1Btn.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
+    Pos2Btn.Text = "Set Position 2"; Pos2Btn.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
+    zoneVisualFolder:ClearAllChildren()
+end)
+
+player.CharacterAdded:Connect(updateCharacter)
